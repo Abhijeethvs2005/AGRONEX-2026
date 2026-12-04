@@ -1,0 +1,142 @@
+from typing import Any, Dict, Generator, Optional
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import ServiceUnavailableError
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+_engine: Optional[Engine] = None
+_session_factory: Optional[sessionmaker] = None
+_configured_url: Optional[str] = None
+
+
+def _build_engine(settings: Settings) -> Optional[Engine]:
+    if not settings.DATABASE_URL:
+        return None
+
+    kwargs: Dict[str, Any] = {
+        "pool_pre_ping": True,
+    }
+
+    if settings.DATABASE_URL.startswith("postgresql"):
+        kwargs["connect_args"] = {"connect_timeout": settings.DB_CONNECT_TIMEOUT_SECONDS}
+
+    if settings.DB_USE_NULL_POOL:
+        kwargs["poolclass"] = NullPool
+    elif not settings.DATABASE_URL.startswith("sqlite"):
+        kwargs["pool_size"] = 5
+        kwargs["max_overflow"] = 10
+
+    return create_engine(settings.DATABASE_URL, **kwargs)
+
+
+def get_engine(settings: Optional[Settings] = None) -> Optional[Engine]:
+    """Return the configured SQLAlchemy Engine, or None if DATABASE_URL is unset."""
+    global _engine, _session_factory, _configured_url
+    active_settings = settings or get_settings()
+
+    if not active_settings.DATABASE_URL:
+        _engine = None
+        _session_factory = None
+        _configured_url = None
+        return None
+
+    if _engine is None or _configured_url != active_settings.DATABASE_URL:
+        _engine = _build_engine(active_settings)
+        _session_factory = sessionmaker(
+            autocommit=False,
+            autoflush=False,
+            bind=_engine,
+        )
+        _configured_url = active_settings.DATABASE_URL
+
+    return _engine
+
+
+def reset_engine_cache() -> None:
+    """Dispose cached engine/sessionmaker (useful in tests when settings change)."""
+    global _engine, _session_factory, _configured_url
+    if _engine is not None:
+        _engine.dispose()
+    _engine = None
+    _session_factory = None
+    _configured_url = None
+
+
+def get_db() -> Generator[Session, None, None]:
+    """Yield a scoped SQLAlchemy database session per request."""
+    engine = get_engine()
+    if engine is None or _session_factory is None:
+        raise ServiceUnavailableError(
+            message="Database is not configured. Set DATABASE_URL in backend/.env.",
+            code="database_not_configured",
+        )
+
+    db = _session_factory()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _safe_db_metadata(database_url: str) -> Dict[str, Optional[str]]:
+    """Extract dialect and host without ever exposing credentials."""
+    try:
+        parsed = make_url(database_url)
+        return {
+            "dialect": parsed.get_backend_name(),
+            "host": parsed.host,
+        }
+    except Exception:
+        return {"dialect": None, "host": None}
+
+
+def check_database_connection(settings: Optional[Settings] = None) -> Dict[str, Any]:
+    """Perform a live database connectivity probe without fabricating success."""
+    active_settings = settings or get_settings()
+    if not active_settings.DATABASE_URL:
+        return {
+            "configured": False,
+            "connected": False,
+            "status": "unconfigured",
+            "dialect": None,
+            "detail": "DATABASE_URL is not configured",
+        }
+
+    meta = _safe_db_metadata(active_settings.DATABASE_URL)
+    engine = get_engine(active_settings)
+    if engine is None:
+        return {
+            "configured": False,
+            "connected": False,
+            "status": "unconfigured",
+            "dialect": meta["dialect"],
+            "detail": "Database engine unavailable",
+        }
+
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {
+            "configured": True,
+            "connected": True,
+            "status": "connected",
+            "dialect": meta["dialect"],
+            "detail": "Database connection verified",
+        }
+    except SQLAlchemyError as exc:
+        logger.warning("Database connectivity check failed: %s", exc.__class__.__name__)
+        return {
+            "configured": True,
+            "connected": False,
+            "status": "unreachable",
+            "dialect": meta["dialect"],
+            "detail": f"Connection failed ({exc.__class__.__name__})",
+        }
