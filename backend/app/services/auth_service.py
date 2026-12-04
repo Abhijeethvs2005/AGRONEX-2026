@@ -2,6 +2,7 @@ import uuid
 from typing import Optional
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -37,25 +38,33 @@ def _upsert_initial_profile(
     village: Optional[str] = None,
 ) -> UserProfile:
     profile = db.get(UserProfile, user_id)
-    if profile is None:
-        profile = UserProfile(
-            id=user_id,
-            full_name=full_name,
-            email=email,
-            phone=phone,
-            preferred_language=preferred_language,
-            state=state,
-            district=district,
-            village=village,
-            onboarding_completed=False,
-        )
-        db.add(profile)
-        db.commit()
-        db.refresh(profile)
-    elif email and not profile.email:
-        profile.email = email
-        db.commit()
-        db.refresh(profile)
+    try:
+        if profile is None:
+            profile = UserProfile(
+                id=user_id,
+                full_name=full_name,
+                email=email,
+                phone=phone,
+                preferred_language=preferred_language,
+                state=state,
+                district=district,
+                village=village,
+                onboarding_completed=False,
+            )
+            db.add(profile)
+            db.commit()
+            db.refresh(profile)
+        elif email and not profile.email:
+            profile.email = email
+            db.commit()
+            db.refresh(profile)
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            message="An account with this email or phone number already exists.",
+            status_code=409,
+            code="account_conflict",
+        ) from exc
     return profile
 
 
@@ -94,6 +103,14 @@ def register_farmer(
             message="Supabase Auth did not return a registered user",
             status_code=400,
             code="registration_failed",
+        )
+
+    identities = getattr(user, "identities", None)
+    if isinstance(identities, list) and len(identities) == 0:
+        raise AppError(
+            message="An account with this email is already registered. Please sign in instead.",
+            status_code=409,
+            code="email_already_registered",
         )
 
     user_uuid = uuid.UUID(str(user.id))

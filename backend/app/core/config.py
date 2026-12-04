@@ -1,9 +1,14 @@
 import json
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, List, Optional
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_ROOT_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_ENV_FILE = BACKEND_ROOT_DIR / ".env"
+DEFAULT_ENV_LOCAL_FILE = BACKEND_ROOT_DIR / ".env.local"
 
 
 class Settings(BaseSettings):
@@ -53,6 +58,19 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("DATABASE_URL", mode="after")
+    @classmethod
+    def normalize_database_url(cls, value: Optional[str]) -> Optional[str]:
+        """Normalize raw postgres:// / postgresql:// URIs to psycopg v3 dialect."""
+        if not value:
+            return value
+        cleaned = value.strip()
+        if cleaned.startswith("postgres://"):
+            return "postgresql+psycopg://" + cleaned[len("postgres://"):]
+        if cleaned.startswith("postgresql://"):
+            return "postgresql+psycopg://" + cleaned[len("postgresql://"):]
+        return cleaned
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: Any) -> List[str]:
@@ -81,7 +99,7 @@ class Settings(BaseSettings):
         return f"{self.SUPABASE_URL.rstrip('/')}/auth/v1"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(DEFAULT_ENV_FILE, DEFAULT_ENV_LOCAL_FILE),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",

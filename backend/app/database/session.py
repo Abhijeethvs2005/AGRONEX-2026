@@ -2,7 +2,7 @@ from typing import Any, Dict, Generator, Optional
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -26,7 +26,11 @@ def _build_engine(settings: Settings) -> Optional[Engine]:
     }
 
     if settings.DATABASE_URL.startswith("postgresql"):
-        kwargs["connect_args"] = {"connect_timeout": settings.DB_CONNECT_TIMEOUT_SECONDS}
+        connect_args: Dict[str, Any] = {"connect_timeout": settings.DB_CONNECT_TIMEOUT_SECONDS}
+        lowered = settings.DATABASE_URL.lower()
+        if ("supabase.co" in lowered or "pooler.supabase.com" in lowered) and "sslmode=" not in lowered:
+            connect_args["sslmode"] = "require"
+        kwargs["connect_args"] = connect_args
 
     if settings.DB_USE_NULL_POOL:
         kwargs["poolclass"] = NullPool
@@ -34,7 +38,14 @@ def _build_engine(settings: Settings) -> Optional[Engine]:
         kwargs["pool_size"] = 5
         kwargs["max_overflow"] = 10
 
-    return create_engine(settings.DATABASE_URL, **kwargs)
+    try:
+        return create_engine(settings.DATABASE_URL, **kwargs)
+    except (ArgumentError, ValueError) as exc:
+        logger.warning("Invalid DATABASE_URL configuration: %s", exc.__class__.__name__)
+        raise ServiceUnavailableError(
+            message="Invalid DATABASE_URL format in backend/.env. Verify your Supabase PostgreSQL connection string.",
+            code="database_invalid_url",
+        ) from exc
 
 
 def get_engine(settings: Optional[Settings] = None) -> Optional[Engine]:
@@ -111,7 +122,16 @@ def check_database_connection(settings: Optional[Settings] = None) -> Dict[str, 
         }
 
     meta = _safe_db_metadata(active_settings.DATABASE_URL)
-    engine = get_engine(active_settings)
+    try:
+        engine = get_engine(active_settings)
+    except ServiceUnavailableError as exc:
+        return {
+            "configured": True,
+            "connected": False,
+            "status": "invalid",
+            "dialect": meta["dialect"],
+            "detail": exc.message,
+        }
     if engine is None:
         return {
             "configured": False,
