@@ -1,6 +1,9 @@
+import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
+
+EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _normalize_optional_str(value: Optional[str]) -> Optional[str]:
@@ -26,7 +29,7 @@ class AuthRegisterRequest(BaseModel):
     @classmethod
     def validate_email(cls, value: str) -> str:
         cleaned = value.strip().lower()
-        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+        if not EMAIL_REGEX.match(cleaned):
             raise ValueError("Enter a valid email address")
         return cleaned
 
@@ -85,7 +88,30 @@ class AuthRegisterResponse(BaseModel):
     email: Optional[str] = None
     profile_initialized: bool
     email_confirmation_required: bool
+    message: Optional[str] = None
     session: Optional[AuthSessionResponse] = None
+
+
+class ResendConfirmationRequest(BaseModel):
+    """Request schema for resending a Supabase Auth signup confirmation email."""
+
+    email: str = Field(..., min_length=5, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not EMAIL_REGEX.match(cleaned):
+            raise ValueError("Enter a valid email address")
+        return cleaned
+
+
+class ResendConfirmationResponse(BaseModel):
+    """Response confirming email verification resend status and cooldown duration."""
+
+    sent: bool
+    cooldown_seconds: int = 60
+    message: str
 
 
 class LogoutResponse(BaseModel):

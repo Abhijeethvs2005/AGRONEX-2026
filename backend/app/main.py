@@ -4,12 +4,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1.health import router as health_router
 from app.api.v1.info import router as info_router
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.exceptions import register_exception_handlers
+from app.core.exceptions import _error_payload, register_exception_handlers
 from app.core.logging import configure_logging, get_logger, request_id_ctx_var
 from app.database.session import reset_engine_cache
 
@@ -54,14 +55,6 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(application)
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @application.middleware("http")
     async def request_context_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
@@ -69,6 +62,15 @@ def create_app() -> FastAPI:
         start = time.perf_counter()
         try:
             response = await call_next(request)
+        except Exception as exc:
+            logger.exception("Unhandled middleware exception: %s", exc.__class__.__name__)
+            response = JSONResponse(
+                status_code=500,
+                content=_error_payload(
+                    code="internal_server_error",
+                    message="An unexpected internal error occurred",
+                ),
+            )
         finally:
             duration_ms = (time.perf_counter() - start) * 1000.0
             request_id_ctx_var.reset(token)
@@ -83,6 +85,16 @@ def create_app() -> FastAPI:
             request_id,
         )
         return response
+
+    # Register CORSMiddleware AFTER request_context_middleware so CORS wraps outermost
+    # and ensures even 4xx/5xx error responses carry Access-Control-Allow-Origin headers.
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     # Root health check (GET /health) and versioned API routes (/api/v1, /api/v1/health, /api/v1/auth/me)
     application.include_router(health_router, tags=["health"])

@@ -1,8 +1,12 @@
+import math
+import threading
+import time
 import uuid
-from typing import Optional
+from typing import Dict, Optional
 
 import httpx
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -21,9 +25,108 @@ from app.schemas.auth import (
     AuthSessionResponse,
     AuthUserSummary,
     LogoutResponse,
+    ResendConfirmationRequest,
+    ResendConfirmationResponse,
 )
 
 logger = get_logger(__name__)
+
+EMAIL_COOLDOWN_SECONDS = 60
+_email_cooldown_lock = threading.Lock()
+_email_cooldown_until: Dict[str, float] = {}
+
+
+def clear_signup_cooldowns() -> None:
+    """Clear in-memory email confirmation cooldowns (used by automated tests)."""
+    with _email_cooldown_lock:
+        _email_cooldown_until.clear()
+
+
+def _remaining_email_cooldown(email: str) -> int:
+    key = email.strip().lower()
+    now = time.monotonic()
+    with _email_cooldown_lock:
+        expires_at = _email_cooldown_until.get(key)
+        if expires_at is None:
+            return 0
+        if now >= expires_at:
+            _email_cooldown_until.pop(key, None)
+            return 0
+        return max(1, math.ceil(expires_at - now))
+
+
+def _record_email_cooldown(email: str, seconds: int = EMAIL_COOLDOWN_SECONDS) -> None:
+    key = email.strip().lower()
+    with _email_cooldown_lock:
+        _email_cooldown_until[key] = time.monotonic() + seconds
+
+
+def _map_supabase_signup_error(exc: Exception) -> AppError:
+    """Translate raw Supabase Auth exceptions into safe, user-friendly HTTP responses."""
+    raw_msg = str(exc or "").strip()
+    lower = raw_msg.lower()
+    err_code = str(getattr(exc, "code", "") or "").lower()
+    status_val = getattr(exc, "status", None)
+
+    if isinstance(exc, httpx.HTTPError) or "connect" in lower or "timeout" in lower:
+        return ServiceUnavailableError(
+            message="Unable to reach the authentication service right now. Please check your connection and try again.",
+            code="auth_service_unavailable",
+        )
+
+    if (
+        err_code in {"over_email_send_rate_limit", "over_request_rate_limit"}
+        or status_val == 429
+        or "rate limit" in lower
+        or "too many requests" in lower
+    ):
+        return AppError(
+            message=(
+                "Too many verification emails were requested recently. "
+                "Please wait a few minutes before trying again, or sign in if your account already exists."
+            ),
+            status_code=429,
+            code="email_rate_limit_exceeded",
+            headers={"Retry-After": "60"},
+        )
+
+    if (
+        err_code in {"user_already_exists", "email_exists"}
+        or "already registered" in lower
+        or "already exists" in lower
+    ):
+        return AppError(
+            message="An account with this email is already registered. Please sign in instead.",
+            status_code=409,
+            code="email_already_registered",
+        )
+
+    if (
+        err_code == "email_address_invalid"
+        or "invalid email" in lower
+        or "unable to validate email" in lower
+    ):
+        return AppError(
+            message="Please enter a valid email address.",
+            status_code=422,
+            code="invalid_email",
+        )
+
+    if (
+        err_code == "weak_password"
+        or ("password" in lower and any(w in lower for w in ("weak", "short", "least", "character", "strength")))
+    ):
+        return AppError(
+            message="Password is too weak. Use at least 8 characters with letters and numbers.",
+            status_code=422,
+            code="weak_password",
+        )
+
+    return AppError(
+        message="Unable to complete registration right now. Please review your details and try again.",
+        status_code=400,
+        code="registration_failed",
+    )
 
 
 def _upsert_initial_profile(
@@ -65,6 +168,9 @@ def _upsert_initial_profile(
             status_code=409,
             code="account_conflict",
         ) from exc
+    except SQLAlchemyError:
+        db.rollback()
+        raise
     return profile
 
 
@@ -73,7 +179,41 @@ def register_farmer(
     db: Session,
     settings: Settings,
 ) -> AuthRegisterResponse:
-    """Register a user via Supabase Auth and initialize their farmer profile."""
+    """Register a user via Supabase Auth and initialize their farmer profile without duplicate sign-ups."""
+    # Prevent duplicate Supabase Auth sign_up calls when an account already exists locally
+    existing_email_id = db.scalar(
+        select(UserProfile.id).where(func.lower(UserProfile.email) == payload.email.lower())
+    )
+    if existing_email_id is not None:
+        raise AppError(
+            message="An account with this email is already registered. Please sign in instead.",
+            status_code=409,
+            code="email_already_registered",
+        )
+
+    if payload.phone:
+        existing_phone_id = db.scalar(
+            select(UserProfile.id).where(UserProfile.phone == payload.phone)
+        )
+        if existing_phone_id is not None:
+            raise AppError(
+                message="An account with this phone number is already registered. Please sign in instead.",
+                status_code=409,
+                code="phone_already_registered",
+            )
+
+    remaining = _remaining_email_cooldown(payload.email)
+    if remaining > 0:
+        raise AppError(
+            message=(
+                f"A registration confirmation was recently sent for this email. "
+                f"Please check your inbox or wait {remaining}s before trying again."
+            ),
+            status_code=429,
+            code="confirmation_cooldown",
+            headers={"Retry-After": str(remaining)},
+        )
+
     supabase = get_supabase_anon_client(settings)
 
     try:
@@ -91,16 +231,12 @@ def register_farmer(
         )
     except Exception as exc:
         logger.warning("Supabase sign_up failed: %s", exc.__class__.__name__)
-        raise AppError(
-            message=str(exc) or "Registration failed with Supabase Auth",
-            status_code=400,
-            code="registration_failed",
-        ) from exc
+        raise _map_supabase_signup_error(exc) from exc
 
     user = getattr(auth_res, "user", None)
     if user is None or not getattr(user, "id", None):
         raise AppError(
-            message="Supabase Auth did not return a registered user",
+            message="Registration could not be completed by the authentication provider.",
             status_code=400,
             code="registration_failed",
         )
@@ -142,12 +278,51 @@ def register_farmer(
             ),
         )
 
+    email_confirmation_required = session_payload is None
+    if email_confirmation_required:
+        _record_email_cooldown(payload.email)
+        status_msg = (
+            "Account created. Please verify your email using the link sent to your inbox, then sign in."
+        )
+    else:
+        status_msg = "Account created successfully."
+
     return AuthRegisterResponse(
         user_id=str(user_uuid),
         email=profile.email,
         profile_initialized=True,
-        email_confirmation_required=session_payload is None,
+        email_confirmation_required=email_confirmation_required,
+        message=status_msg,
         session=session_payload,
+    )
+
+
+def resend_confirmation_email(
+    payload: ResendConfirmationRequest,
+    settings: Settings,
+) -> ResendConfirmationResponse:
+    """Resend a Supabase Auth signup confirmation email with a strict 60-second cooldown."""
+    remaining = _remaining_email_cooldown(payload.email)
+    if remaining > 0:
+        raise AppError(
+            message=f"Please wait {remaining}s before requesting another confirmation email.",
+            status_code=429,
+            code="confirmation_cooldown",
+            headers={"Retry-After": str(remaining)},
+        )
+
+    supabase = get_supabase_anon_client(settings)
+    try:
+        supabase.auth.resend({"type": "signup", "email": payload.email})
+    except Exception as exc:
+        logger.warning("Supabase resend confirmation failed: %s", exc.__class__.__name__)
+        raise _map_supabase_signup_error(exc) from exc
+
+    _record_email_cooldown(payload.email)
+    return ResendConfirmationResponse(
+        sent=True,
+        cooldown_seconds=EMAIL_COOLDOWN_SECONDS,
+        message="If an unconfirmed account exists for this email, a fresh verification link has been sent.",
     )
 
 

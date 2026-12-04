@@ -9,30 +9,45 @@ client = TestClient(app)
 
 def test_root_and_v1_health_unconfigured_db() -> None:
     """When DATABASE_URL is unset, /health reports unconfigured rather than fabricating success."""
-    for path in ("/health", "/api/v1/health"):
-        response = client.get(path)
-        assert response.status_code == 200
-        assert "X-Request-ID" in response.headers
-        payload = response.json()
-        assert payload["status"] == "degraded"
-        assert payload["service"] == "AGRONEX API"
-        assert payload["database"]["configured"] is False
-        assert payload["database"]["connected"] is False
-        assert payload["database"]["status"] == "unconfigured"
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None)
+    try:
+        for path in ("/health", "/api/v1/health"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert "X-Request-ID" in response.headers
+            payload = response.json()
+            assert payload["status"] == "degraded"
+            assert payload["service"] == "AGRONEX API"
+            assert payload["database"]["configured"] is False
+            assert payload["database"]["connected"] is False
+            assert payload["database"]["status"] == "unconfigured"
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_health_unreachable_postgres_does_not_leak_password() -> None:
-    """An unreachable Postgres DSN reports unreachable and never exposes credentials."""
+    """An unreachable Postgres DSN reports detailed reason in dev without ever leaking credentials."""
     secret_pw = "super-secret-db-password"
-    settings = Settings(
+    dev_settings = Settings(
+        APP_ENV="development",
         DATABASE_URL=f"postgresql+psycopg://postgres:{secret_pw}@127.0.0.1:59999/agronex",
         DB_CONNECT_TIMEOUT_SECONDS=1,
     )
-    probe = check_database_connection(settings)
-    assert probe["configured"] is True
-    assert probe["connected"] is False
-    assert probe["status"] == "unreachable"
-    assert secret_pw not in str(probe)
+    dev_probe = check_database_connection(dev_settings)
+    assert dev_probe["configured"] is True
+    assert dev_probe["connected"] is False
+    assert dev_probe["status"] == "unreachable"
+    assert "(OperationalError):" in dev_probe["detail"]
+    assert secret_pw not in str(dev_probe)
+
+    prod_settings = Settings(
+        APP_ENV="production",
+        DATABASE_URL=f"postgresql+psycopg://postgres:{secret_pw}@127.0.0.1:59999/agronex",
+        DB_CONNECT_TIMEOUT_SECONDS=1,
+    )
+    prod_probe = check_database_connection(prod_settings)
+    assert prod_probe["detail"] == "Connection failed (OperationalError)"
+    assert secret_pw not in str(prod_probe)
 
 
 def test_sqlalchemy_connectivity_probe_with_test_engine() -> None:

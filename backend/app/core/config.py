@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, List, Optional
 
-from pydantic import field_validator
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     CORS_ORIGINS: List[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
     ]
 
     # Database (unset by default so unconfigured environments do not fabricate DB connectivity)
@@ -52,10 +54,13 @@ class Settings(BaseSettings):
 
     @field_validator("DATABASE_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_JWT_SECRET", "MANDI_API_KEY", "LLM_API_KEY", mode="before")
     @classmethod
-    def empty_str_to_none(cls, value: Any) -> Any:
-        """Treat blank environment variable strings as unset."""
-        if isinstance(value, str) and not value.strip():
-            return None
+    def empty_str_to_none(cls, value: Any, info: ValidationInfo) -> Any:
+        """Normalize blank strings, surrounding quotes, and accidental KEY= prefixes."""
+        if isinstance(value, str):
+            cleaned = value.strip().strip('"').strip("'").strip()
+            if info.field_name and cleaned.startswith(f"{info.field_name}="):
+                cleaned = cleaned[len(info.field_name) + 1 :].strip()
+            return cleaned if cleaned else None
         return value
 
     @field_validator("DATABASE_URL", mode="after")

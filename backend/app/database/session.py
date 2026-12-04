@@ -1,5 +1,8 @@
+import re
 from typing import Any, Dict, Generator, Optional
+from urllib.parse import quote
 
+from fastapi import Depends
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
@@ -81,9 +84,9 @@ def reset_engine_cache() -> None:
     _configured_url = None
 
 
-def get_db() -> Generator[Session, None, None]:
+def get_db(settings: Settings = Depends(get_settings)) -> Generator[Session, None, None]:
     """Yield a scoped SQLAlchemy database session per request."""
-    engine = get_engine()
+    engine = get_engine(settings)
     if engine is None or _session_factory is None:
         raise ServiceUnavailableError(
             message="Database is not configured. Set DATABASE_URL in backend/.env.",
@@ -107,6 +110,22 @@ def _safe_db_metadata(database_url: str) -> Dict[str, Optional[str]]:
         }
     except Exception:
         return {"dialect": None, "host": None}
+
+
+def _sanitize_db_error(exc: Exception, database_url: str) -> str:
+    """Return a single-line SQLAlchemy/psycopg error reason with all credentials stripped."""
+    orig = getattr(exc, "orig", None) or exc
+    raw = str(orig).strip().splitlines()[0] if str(orig).strip() else exc.__class__.__name__
+    try:
+        parsed = make_url(database_url)
+        if parsed.password:
+            raw = raw.replace(parsed.password, "***")
+            raw = raw.replace(quote(parsed.password, safe=""), "***")
+    except Exception:
+        pass
+    # Scrub any URI credentials (scheme://user:pass@host)
+    raw = re.sub(r"://([^:@/\s]+):([^@/\s]+)@", r"://\1:***@", raw)
+    return raw[:240]
 
 
 def check_database_connection(settings: Optional[Settings] = None) -> Dict[str, Any]:
@@ -153,10 +172,14 @@ def check_database_connection(settings: Optional[Settings] = None) -> Dict[str, 
         }
     except SQLAlchemyError as exc:
         logger.warning("Database connectivity check failed: %s", exc.__class__.__name__)
+        detail = f"Connection failed ({exc.__class__.__name__})"
+        if active_settings.APP_ENV != "production":
+            safe_reason = _sanitize_db_error(exc, active_settings.DATABASE_URL)
+            detail = f"{detail}: {safe_reason}"
         return {
             "configured": True,
             "connected": False,
             "status": "unreachable",
             "dialect": meta["dialect"],
-            "detail": f"Connection failed ({exc.__class__.__name__})",
+            "detail": detail,
         }

@@ -128,7 +128,13 @@ Standard error codes:
   }
 }
 ```
-- **Errors**: `400` (Supabase Auth rejection), `422` (validation), `503` (Supabase not configured).
+- **Errors**: `400` (Supabase Auth rejection), `409` (`email_already_registered` / `phone_already_registered` / `account_conflict`), `422` (validation / `invalid_email` / `weak_password`), `429` (`email_rate_limit_exceeded` / `confirmation_cooldown`), `503` (Supabase not configured / unavailable).
+
+### 2.1a `POST /api/v1/auth/resend-confirmation` *(Implemented)*
+- **Auth**: Public (resends Supabase Auth signup confirmation email with a strict 60-second cooldown per email)
+- **Request JSON**: `{ "email": "ramesh.gowda@example.com" }`
+- **Response `200 OK`**: `{ "sent": true, "cooldown_seconds": 60, "message": "If an unconfirmed account exists for this email, a fresh verification link has been sent." }`
+- **Errors**: `422` (`invalid_email`), `429` (`confirmation_cooldown` / `email_rate_limit_exceeded`), `503` (Supabase not configured).
 
 ### 2.2 `POST /api/v1/auth/login` *(Implemented)*
 - **Auth**: Public (delegates credential verification to Supabase Auth `sign_in_with_password`)

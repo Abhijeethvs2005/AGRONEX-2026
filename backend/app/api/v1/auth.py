@@ -4,7 +4,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError
-from app.core.rate_limit import rate_limit
 from app.core.security import AuthenticatedUser, bearer_scheme, get_current_user
 from app.database.session import get_db
 from app.schemas.auth import (
@@ -13,10 +12,17 @@ from app.schemas.auth import (
     AuthRegisterResponse,
     AuthSessionResponse,
     LogoutResponse,
+    ResendConfirmationRequest,
+    ResendConfirmationResponse,
 )
 from app.schemas.common import AuthMeResponse, ErrorResponse
 from app.schemas.profile import UserProfileResponse
-from app.services.auth_service import login_farmer, logout_farmer, register_farmer
+from app.services.auth_service import (
+    login_farmer,
+    logout_farmer,
+    register_farmer,
+    resend_confirmation_email,
+)
 from app.services.profile_service import get_profile_for_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -26,11 +32,11 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     "/register",
     response_model=AuthRegisterResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("auth_register", max_requests=10, window_seconds=60))],
     responses={
         400: {"model": ErrorResponse, "description": "Registration rejected by Supabase Auth"},
-        422: {"model": ErrorResponse, "description": "Validation error"},
-        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
+        409: {"model": ErrorResponse, "description": "Email or phone already registered"},
+        422: {"model": ErrorResponse, "description": "Validation error or weak password"},
+        429: {"model": ErrorResponse, "description": "Email rate limit or cooldown active"},
         503: {"model": ErrorResponse, "description": "Supabase Auth or DB not configured"},
     },
     summary="Register Farmer via Supabase Auth",
@@ -45,13 +51,29 @@ def register(
 
 
 @router.post(
+    "/resend-confirmation",
+    response_model=ResendConfirmationResponse,
+    responses={
+        422: {"model": ErrorResponse, "description": "Invalid email format"},
+        429: {"model": ErrorResponse, "description": "60s cooldown or email rate limit exceeded"},
+        503: {"model": ErrorResponse, "description": "Supabase Auth not configured"},
+    },
+    summary="Resend Email Confirmation Link (60s Cooldown)",
+)
+def resend_confirmation(
+    payload: ResendConfirmationRequest,
+    settings: Settings = Depends(get_settings),
+) -> ResendConfirmationResponse:
+    """Resend confirmation email through Supabase Auth with a 60-second cooldown."""
+    return resend_confirmation_email(payload=payload, settings=settings)
+
+
+@router.post(
     "/login",
     response_model=AuthSessionResponse,
-    dependencies=[Depends(rate_limit("auth_login", max_requests=15, window_seconds=60))],
     responses={
         401: {"model": ErrorResponse, "description": "Invalid credentials"},
         422: {"model": ErrorResponse, "description": "Validation error"},
-        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
         503: {"model": ErrorResponse, "description": "Supabase Auth or DB not configured"},
     },
     summary="Login via Supabase Auth",

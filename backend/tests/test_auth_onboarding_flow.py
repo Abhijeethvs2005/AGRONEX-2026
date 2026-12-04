@@ -76,7 +76,7 @@ def isolated_env():
 
 def test_unconfigured_supabase_never_fabricates_auth(isolated_env) -> None:
     """When Supabase credentials are missing, register/login return 503 rather than fake success."""
-    app.dependency_overrides[get_settings] = lambda: Settings()
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None)
 
     reg = client.post(
         "/api/v1/auth/register",

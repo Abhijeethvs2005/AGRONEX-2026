@@ -5,6 +5,11 @@ export async function registerAccount(payload) {
   return response.data;
 }
 
+export async function resendConfirmationEmail(payload) {
+  const response = await apiClient.post("/auth/resend-confirmation", payload);
+  return response.data;
+}
+
 export async function loginAccount(payload) {
   const response = await apiClient.post("/auth/login", payload);
   return response.data;

@@ -3,7 +3,7 @@ import axios from "axios";
 export const AUTH_STORAGE_KEY = "agronex_auth_session";
 
 const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1"
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1"
 ).replace(/\/+$/, "");
 
 export function getStoredSession() {
@@ -66,9 +66,9 @@ apiClient.interceptors.response.use(
       "Unable to reach AGRONEX API";
 
     if (isNetworkError && error?.code === "ECONNABORTED") {
-      message = "Request timed out while contacting the AGRONEX backend.";
+      message = `Request timed out while contacting the AGRONEX backend (${API_BASE_URL}).`;
     } else if (isNetworkError && error?.code !== "ERR_CANCELED") {
-      message = "Network error: unable to reach the AGRONEX backend API.";
+      message = `Network error: unable to reach the AGRONEX backend API (${API_BASE_URL}).`;
     }
 
     if (status === 401 && typeof window !== "undefined") {
