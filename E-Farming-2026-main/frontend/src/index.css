@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@theme {
+  /* Typography with full Indian regional script support */
+  --font-sans: "Inter", "Noto Sans", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Telugu", "Noto Sans Tamil", "Noto Sans Malayalam", "Noto Sans Gujarati", "Noto Sans Bengali", "Noto Sans Gurmukhi", "Noto Sans Oriya", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans", "Noto Sans Devanagari", "Noto Sans Kannada", "Noto Sans Telugu", "Noto Sans Tamil", "Noto Sans Malayalam", "Noto Sans Gujarati", "Noto Sans Bengali", "Noto Sans Gurmukhi", "Noto Sans Oriya", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Deep Forest Green Palette */
+  --color-forest-950: #092016;
+  --color-forest-900: #103323;
+  --color-forest-800: #184932;
+  --color-forest-700: #216143;
+  --color-forest-600: #2b7a55;
+
+  /* Fresh Leaf & Soft Sage Green Palette */
+  --color-agri-700: #1b6d3c;
+  --color-agri-600: #23864b;
+  --color-agri-500: #34a862;
+  --color-agri-400: #5bc284;
+  --color-agri-200: #c3e6cf;
+  --color-agri-100: #e3f4e8;
+  --color-agri-50: #f2faf4;
+  --color-sage-100: #e8efe9;
+
+  /* Earthy Harvest Ochre Accents */
+  --color-earth-700: #854d1b;
+  --color-earth-600: #a66224;
+  --color-earth-500: #c87d32;
+  --color-earth-100: #f7ece0;
+
+  /* Warm Off-White & Cream Surfaces + Dark Charcoal Text */
+  --color-surface-canvas: #faf8f3;
+  --color-surface-cream: #f4efe6;
+  --color-surface-muted: #ede8dd;
+  --color-surface-card: #ffffff;
+  --color-border-subtle: #e4dfd3;
+  --color-charcoal-900: #1c2420;
+
+  /* Elevated Editorial Shadows */
+  --shadow-card: 0 1px 2px 0 rgb(16 51 35 / 0.04), 0 6px 20px -4px rgb(16 51 35 / 0.05);
+  --shadow-card-hover: 0 12px 30px -6px rgb(16 51 35 / 0.10), 0 4px 10px -2px rgb(16 51 35 / 0.05);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-charcoal-900);
+    background-color: var(--color-surface-canvas);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes auroraShift {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 6s ease-in-out infinite;
+}
+
+.animate-aurora {
+  background-size: 200% 200%;
+  animation: auroraShift 12s ease infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-float-slow,
+  .animate-aurora {
+    animation: none !important;
+  }
+}
