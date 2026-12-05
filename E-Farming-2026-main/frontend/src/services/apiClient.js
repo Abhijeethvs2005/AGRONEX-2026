@@ -2,9 +2,24 @@ import axios from "axios";
 
 export const AUTH_STORAGE_KEY = "agronex_auth_session";
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1"
-).replace(/\/+$/, "");
+const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8000/api/v1";
+
+function resolveApiBaseUrl() {
+  const configured = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (configured) {
+    return configured.endsWith("/api/v1") ? configured : `${configured}/api/v1`;
+  }
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1") {
+      // On deployed Vercel/production builds without VITE_API_BASE_URL, use same-origin /api/v1 rewrite
+      return "/api/v1";
+    }
+  }
+  return DEFAULT_LOCAL_API_URL;
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 
 export function getStoredSession() {
   try {

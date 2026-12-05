@@ -108,6 +108,17 @@ def test_cors_and_standardized_404_error() -> None:
     assert cors_resp.status_code == 200
     assert cors_resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
+    vercel_cors = client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": "https://agronex-app.vercel.app",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type,Authorization",
+        },
+    )
+    assert vercel_cors.status_code == 200
+    assert vercel_cors.headers.get("access-control-allow-origin") == "https://agronex-app.vercel.app"
+
     not_found = client.get("/api/v1/nonexistent-route")
     assert not_found.status_code == 404
     err_body = not_found.json()

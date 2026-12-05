@@ -27,6 +27,7 @@ class Settings(BaseSettings):
         "http://localhost:5174",
         "http://127.0.0.1:5174",
     ]
+    CORS_ORIGIN_REGEX: Optional[str] = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
     ADMIN_EMAILS: List[str] = []
 
     # Database (unset by default so unconfigured environments do not fabricate DB connectivity)
